@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A股板块轮动雷达</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; background: #f5f6f8; color: #1a1a2e; padding: 16px; }
+  .wrap { max-width: 1080px; margin: 0 auto; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 14px; }
+  h1 { font-size: 22px; color: #c0392b; }
+  .sub { color: #666; font-size: 13px; }
+  button { padding: 7px 16px; border: 0; border-radius: 8px; background: #c0392b; color: #fff; font-size: 14px; cursor: pointer; }
+  .cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 14px; }
+  .card { background: #fff; border-radius: 12px; padding: 14px; text-align: center; box-shadow: 0 1px 3px rgba(0,0,0,.06); }
+  .card .num { font-size: 26px; font-weight: 700; }
+  .card .lab { font-size: 12px; color: #888; margin-top: 4px; }
+  section { background: #fff; border-radius: 12px; padding: 16px; margin-bottom: 14px; box-shadow: 0 1px 3px rgba(0,0,0,.06); }
+  h2 { font-size: 16px; margin-bottom: 12px; color: #c0392b; }
+  .ind { display: flex; align-items: center; gap: 8px; font-size: 13px; padding: 3px 0; }
+  .ind .nm { flex: 0 0 110px; text-align: right; color: #444; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ind .bar { height: 12px; border-radius: 6px; min-width: 4px; }
+  .ind .bar.up { background: #e74c3c; }
+  .ind .bar.down { background: #27ae60; }
+  .ind .bar.flow { background: #e67e22; }
+  .ind .ct { color: #888; white-space: nowrap; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { padding: 7px 8px; text-align: right; border-bottom: 1px solid #f0f0f0; white-space: nowrap; }
+  th { color: #888; font-weight: 500; }
+  td.l, th.l { text-align: left; }
+  .up { color: #c0392b; font-weight: 600; }
+  .down { color: #27ae60; font-weight: 600; }
+  .tbl-wrap { overflow-x: auto; }
+  footer { color: #999; font-size: 12px; text-align: center; padding: 8px 0 20px; line-height: 1.7; }
+  .err { background: #fff3f3; color: #c0392b; border-radius: 10px; padding: 14px; display: none; margin-bottom: 12px; }
+  @media (max-width: 720px) { .cards { grid-template-columns: repeat(2, 1fr); } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>📡 A股板块轮动雷达</h1>
+    <button id="go">刷新</button>
+    <span class="sub" id="fetched"></span>
+  </header>
+
+  <div class="err" id="err"></div>
+
+  <div class="cards">
+    <div class="card"><div class="num" id="s-total">–</div><div class="lab">行业板块总数</div></div>
+    <div class="card"><div class="num" style="color:#c0392b" id="s-up">–</div><div class="lab">上涨板块</div></div>
+    <div class="card"><div class="num" style="color:#27ae60" id="s-down">–</div><div class="lab">下跌板块</div></div>
+    <div class="card"><div class="num" style="color:#c0392b" id="s-top">–</div><div class="lab">最强板块涨幅</div></div>
+  </div>
+
+  <section><h2>涨幅榜 Top20</h2><div id="gainers"></div></section>
+  <section><h2>跌幅榜 Top10</h2><div id="losers"></div></section>
+  <section id="flow-sec"><h2>主力资金流入榜 Top10</h2><div id="flows"></div></section>
+  <section><h2>全部板块</h2><div class="tbl-wrap"><table id="all-table"></table></div></section>
+
+  <footer>
+    数据来源：东方财富行业板块公开接口，不可用时自动切换新浪财经行业板块（页面顶部标注实际来源）。<br>
+    本工具仅作盘后复盘与数据整理，<b>不构成任何投资建议</b>。股市有风险，入市需谨慎。
+  </footer>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+const yi = v => v === null || v === undefined ? '-' : (v / 1e8).toFixed(2) + '亿';
+const pctTxt = v => (v >= 0 ? '+' : '') + v.toFixed(2) + '%';
+const dash = v => v === null || v === undefined ? '-' : v;
+
+function barRows(list, valFn, labelFn, cls) {
+  const max = Math.max(0.0001, ...list.map(s => Math.abs(valFn(s))));
+  return list.map(s =>
+    `<div class="ind"><div class="nm">${s.name}</div><div class="bar ${cls}" style="width:${Math.round(Math.abs(valFn(s)) / max * 55)}%"></div><div class="ct">${labelFn(s)}</div></div>`).join('');
+}
+
+async function load() {
+  $('err').style.display = 'none';
+  let d;
+  try {
+    const r = await fetch('/api/sectors');
+    d = await r.json();
+    if (d.error) throw new Error(d.error);
+  } catch (e) {
+    $('err').textContent = '加载失败：' + e.message;
+    $('err').style.display = 'block';
+    return;
+  }
+  const ss = d.sectors;
+  $('fetched').textContent = '数据时间 ' + d.fetched_at + ' · 来源 ' + d.source;
+  $('s-total').textContent = ss.length;
+  $('s-up').textContent = ss.filter(s => s.pct > 0).length;
+  $('s-down').textContent = ss.filter(s => s.pct < 0).length;
+  $('s-top').textContent = ss.length ? pctTxt(ss[0].pct) : '–';
+
+  $('gainers').innerHTML = barRows(ss.slice(0, 20), s => s.pct,
+    s => pctTxt(s.pct) + (s.leader ? ' · 领涨 ' + s.leader : ''), 'up') || '<div class="sub">暂无数据</div>';
+  $('losers').innerHTML = barRows(ss.slice(-10).reverse(), s => s.pct,
+    s => pctTxt(s.pct), 'down') || '<div class="sub">暂无数据</div>';
+
+  const withFlow = ss.filter(s => s.net_inflow !== null && s.net_inflow !== undefined);
+  if (withFlow.length) {
+    $('flow-sec').style.display = '';
+    const top = [...withFlow].sort((a, b) => b.net_inflow - a.net_inflow).slice(0, 10);
+    $('flows').innerHTML = barRows(top, s => s.net_inflow, s => yi(s.net_inflow), 'flow');
+  } else {
+    $('flow-sec').style.display = 'none';
+  }
+
+  $('all-table').innerHTML = `<tr><th class="l">板块</th><th>涨跌幅</th><th>主力净流入</th><th>上涨家数</th><th>下跌家数</th><th class="l">领涨股</th></tr>` +
+    ss.map(s => `<tr><td class="l">${s.name}</td><td class="${s.pct >= 0 ? 'up' : 'down'}">${pctTxt(s.pct)}</td><td>${yi(s.net_inflow)}</td><td>${dash(s.up_count)}</td><td>${dash(s.down_count)}</td><td class="l">${dash(s.leader)}</td></tr>`).join('');
+}
+$('go').onclick = load;
+load();
+</script>
+</body>
+</html>
